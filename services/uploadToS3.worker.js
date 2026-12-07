@@ -1,7 +1,7 @@
 import { Worker } from "bullmq";
 import Prompt from "../models/prompt.model.js";
 import { redisConnection } from "./redis.server.js";
-import { uploadPublicFile } from "./s3.service.js";
+import { uploadToCloudinary } from "./cloudinary.service.js";
 import { unlink } from "fs/promises"
 import "dotenv/config";
 import connectDB from "../database/db.connection.js";
@@ -46,23 +46,16 @@ const uploadImageWorker = new Worker('upload-file-queue', async (job) => {
             uploadPath = compressedPath;
         }
 
-        const s3Key = `promptImages/${filename}`;
+        const imageUrl = await uploadToCloudinary(uploadPath, 'promptImages');
 
-        const s3Url = await uploadPublicFile(
-            uploadPath,
-            process.env.AWS_BUCKET_NAME,
-            s3Key,
-            compressedPath ? 'image/webp' : mimetype
-        );
-
-        if (!s3Url) {
-            throw new Error(`S3 upload failed for job ${job.id}`);
+        if (!imageUrl) {
+            throw new Error(`Cloudinary upload failed for job ${job.id}`);
         }
 
         console.log('[UploadWorker] File uploaded successfully', {
             jobId: job.id,
             promptId,
-            s3Key,
+            imageUrl,
         });
 
         const prompt = await Prompt.findById(promptId);
@@ -71,7 +64,7 @@ const uploadImageWorker = new Worker('upload-file-queue', async (job) => {
             throw new Error(`Prompt not found: ${promptId}`);
         }
 
-        prompt.coverImage = s3Url;
+        prompt.coverImage = imageUrl;
         prompt.isDone = true;
 
         await prompt.save();

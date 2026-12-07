@@ -1,7 +1,6 @@
 
 import Prompt from "../models/prompt.model.js";
 import User from "../models/user.model.js";
-import { uploadFile, uploadPublicFile } from "../services/s3.service.js";
 import SavedPrompt from "../models/savedPrompts.model.js";
 import LikedPrompts from "../models/likedPrompts.model.js";
 import { unlink } from "fs/promises"

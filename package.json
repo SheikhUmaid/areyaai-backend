@@ -17,6 +17,7 @@
     "@aws-sdk/lib-storage": "^3.1109.0",
     "bcrypt": "^6.0.0",
     "bullmq": "^6.3.2",
+    "cloudinary": "^2.11.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
