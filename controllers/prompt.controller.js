@@ -4,8 +4,20 @@ import User from "../models/user.model.js";
 import SavedPrompt from "../models/savedPrompts.model.js";
 import LikedPrompts from "../models/likedPrompts.model.js";
 import { unlink } from "fs/promises"
-import { pushToQueue } from "../services/uploadToS3.producer.js";
+import { enqueueUpload } from "../services/uploadQueue.js";
+
+// Delete the file multer saved when the upload request is rejected, so it doesn't pile up on disk.
+const discardUploadedFile = async (file) => {
+    if (!file?.path) return;
+    try {
+        await unlink(file.path);
+    } catch (error) {
+        if (error.code !== 'ENOENT') console.error('Failed to delete temporary file:', error);
+    }
+};
+
 const uploadPrompt = async (req, res) => {
+    let queued = false;
     try {
         const { promptTitle, promptDescription, promptContent, aiTool, category, type } = req.body;
 
@@ -48,38 +60,28 @@ const uploadPrompt = async (req, res) => {
             });
         }
 
-        // const response = await uploadFile(req.file.path, process.env.AWS_BUCKET_NAME, `promptImages/${req.file.filename}`);
-        // const response = await uploadPublicFile(req.file.path, process.env.AWS_BUCKET_NAME, `promptImages/${req.file.filename}`, req.file.mimetype);
-
-        // if (!response) {
-        //     return res.status(500).json({
-        //         success: false,
-        //         message: 'Failed to upload cover image to S3'
-        //     });
-        // }
-
-
-        // console.log('S3 upload response:', response);
+        // The prompt is saved right away; the cover is compressed and uploaded to
+        // Cloudinary in the background, so the user doesn't wait for it.
+        const pendingUpload = { filePath: req.file.path, fileType: req.file.mimetype };
         const newPrompt = await Prompt.create({
             userId: userFromDB._id,
             promptTitle,
             shortDescription: promptDescription,
             promptContent,
-            // coverImage: response, Queues implementation
             aiTool,
             category,
-            type: type || 'image'
+            type: type || 'image',
+            pendingUpload,
         });
-        // console.log(newPrompt._id,req.file.filename, req.file.mimetype,req.file.filePath)
 
-        await pushToQueue(newPrompt._id, req.file.filename, req.file.mimetype, req.file.path);
-        // console.log('file', req.file);
+        enqueueUpload({ promptId: newPrompt._id, ...pendingUpload });
+        queued = true;
 
-        // await newPrompt.save();
-
+        const data = newPrompt.toObject();
+        delete data.pendingUpload;
         return res.status(201).json({
             success: true,
-            data: newPrompt
+            data
         });
     } catch (error) {
         console.error('Error uploading prompt:', error);
@@ -87,19 +89,9 @@ const uploadPrompt = async (req, res) => {
             success: false,
             message: 'Server error'
         });
+    } finally {
+        if (!queued) await discardUploadedFile(req.file);
     }
-    // finally{
-    //     if (req.file?.path) {
-    //         try {
-    //             await unlink(req.file.path);
-    //         } catch (cleanupError) {
-    //             // File may already have been deleted
-    //             if (cleanupError.code !== 'ENOENT') {
-    //                 console.error('Failed to delete temporary file:', cleanupError);
-    //             }
-    //         }
-    // }
-    // }
 };
 
 const toggleSavePrompt = async (req, res) => {

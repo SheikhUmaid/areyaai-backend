@@ -32,6 +32,7 @@ router.get('/trending/liked', getMostLikedPrompts)
 router.get('/trending/saved', getMostSavedPrompts)
 router.get('/getRelatedPrompts/:id', getRelatedPrompts)
 router.get("/prompt/:promptId", getPromptById);
+router.get("/search", getPromptByQuery); // public: used on Explore/Search/Trending, needs no user
 
 router.use(authMiddleware);
 
@@ -42,7 +43,6 @@ router.post("/upload", localStorage.single("image"), uploadPrompt);
 router.post("/toggle-save/:promptId", toggleSavePrompt);
 router.post("/toggle-like/:promptId", toggleLikePrompt);
 router.get("/saved", getSavedPrompts);
-router.get("/search", getPromptByQuery);
 router.get("/user/:userId", getPromptsByUserId);
 router.put("/prompt/:promptId", localStorage.single("image"), updatePrompt);
 router.delete("/prompt/:promptId", deletePrompt);

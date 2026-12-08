@@ -1,5 +1,8 @@
 import User from "../models/user.model.js";
 import jwt from "jsonwebtoken";
+import { setAuthCookie, clearAuthCookie } from "../utils/authCookie.js";
+import { FRONTEND_URL } from "../utils/frontendUrl.js";
+import { sendEmail } from "../services/email.service.js";
 
 
 const registerUser = async (req, res) => {
@@ -48,6 +51,11 @@ const loginUser = async (req, res) => {
             return res.status(400).json({ message: "Invalid email or password" });
         }
 
+        // Accounts created with Google/Facebook have no password; bcrypt would throw on them
+        if (!user.password) {
+            return res.status(400).json({ message: "This account was created with Google or Facebook. Please sign in with that button." });
+        }
+
         // Check if the password is correct
         const isMatch = await user.comparePassword(password);
         if (!isMatch) {
@@ -58,12 +66,7 @@ const loginUser = async (req, res) => {
         const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, {
             expiresIn: "100d",
         });
-        res.cookie('token', token, {
-            httpOnly: true,                  // Prevents JavaScript from reading the cookie (XSS protection)
-            secure: process.env.NODE_ENV === 'production', // Use true in production with HTTPS
-            sameSite: 'none',                 // Cross-site protection
-            maxAge: 100 * 24 * 60 * 60 * 1000, // 100 days in milliseconds
-        });
+        setAuthCookie(res, token);
         user.accessToken = token;
 
         await user.save();
@@ -150,11 +153,7 @@ const logoutProfile = async (req, res) => {
         if (user._id.toString() !== id.toString()) {
             return res.status(403).json({ success: false, message: "You are not authorized to update this profile" })
         }
-        res.clearCookie("token", {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
-            sameSite: 'lax',
-        });
+        clearAuthCookie(res);
         user.accessToken = null;
         await user.save()
 
@@ -166,75 +165,86 @@ const logoutProfile = async (req, res) => {
 }
 
 
+// Reset tokens are signed with a per-user secret that includes the current password
+// hash, so a link stops working as soon as the password changes (single use).
+const resetSecretFor = (user) => `${process.env.JWT_SECRET}:reset:${user.password || ""}`;
+
+const RESET_LINK_SENT = "If an account exists for that email, we've sent a password reset link.";
+const RESET_COOLDOWN_MS = 60 * 1000;
+const lastResetRequest = new Map(); // email -> timestamp, limits email spam
+
 const generateResetPasswordLink = async (req, res) => {
     try {
-        console.log("Hello")
-        const { email } = req.body;
-        const user = await User.findOne({ email });
-
-        if (!user) {
-            return res.status(404).json({ success: false, message: 'User not found' });
+        const email = typeof req.body.email === "string" ? req.body.email.trim() : "";
+        if (!email) {
+            return res.status(400).json({ success: false, message: "Email is required" });
         }
 
-        // Create a secret payload containing the user ID (and optionally their current password hash for security)
-        const secret = process.env.JWT_SECRET + user.password; 
-        
-        // Generate a token that expires in 15 minutes
-        const resetToken = jwt.sign({ id: user._id }, secret, { expiresIn: '15m' });
+        // Same answer whether or not the account exists, so this can't be used to
+        // find out who is registered. The link itself only ever goes by email.
+        res.status(200).json({ success: true, message: RESET_LINK_SENT });
 
-        // Construct the reset URL with the token and user id
-        const resetUrl = `http://localhost:5173/reset-password?id=${user._id}&token=${resetToken}`;
+        const now = Date.now();
+        if (now - (lastResetRequest.get(email) || 0) < RESET_COOLDOWN_MS) return;
+        lastResetRequest.set(email, now);
 
-        // Send email with resetUrl...
+        const user = await User.findOne({ email }).select("+password");
+        if (!user) return;
 
-        res.status(200).json({ 
-            success: true, 
-            message: 'Password reset link sent to email',
-            debugResetUrl: resetUrl // For testing
+        const resetToken = jwt.sign({ id: user._id, purpose: "password-reset" }, resetSecretFor(user), { expiresIn: "15m" });
+        const resetUrl = `${FRONTEND_URL}/reset-password?id=${user._id}&token=${resetToken}`;
+
+        await sendEmail({
+            to: user.email,
+            subject: "Reset your password",
+            text: `Hi ${user.fullName},\n\nUse this link to reset your password (valid for 15 minutes):\n${resetUrl}\n\nIf you didn't ask for this, you can ignore this email.`,
+            html: `<p>Hi ${escapeHtml(user.fullName)},</p>
+<p>Use the link below to reset your password. It is valid for 15 minutes.</p>
+<p><a href="${resetUrl}">Reset my password</a></p>
+<p>If you didn't ask for this, you can ignore this email.</p>`,
         });
-
     } catch (error) {
-        res.status(500).json({ success: false, message: 'Server error: ' + error.message });
+        console.error("[PasswordReset] could not send reset email:", error.message);
+        if (!res.headersSent) res.status(500).json({ success: false, message: "Server error" });
     }
 };
 
+const escapeHtml = (value = "") =>
+    String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
 
 const resetPassword = async (req, res) => {
+    const invalidLink = () => res.status(400).json({ success: false, message: "Invalid or expired password reset link" });
     try {
-        // Grab id and token from URL query parameters (?id=...&token=...)
+        // id and token come from the link's query string (?id=...&token=...)
         const { id, token } = req.query;
-        // Grab the new password securely from the request body
         const { newPassword } = req.body;
 
         if (!id || !token || !newPassword) {
-            return res.status(400).json({ success: false, message: 'All fields are required' });
+            return res.status(400).json({ success: false, message: "All fields are required" });
+        }
+        if (typeof newPassword !== "string" || newPassword.length < 8) {
+            return res.status(400).json({ success: false, message: "Password must be at least 8 characters" });
         }
 
-        const user = await User.findById(id);
-        if (!user) {
-            return res.status(404).json({ success: false, message: 'User not found' });
-        }
-
-        // Recreate the same secret used to sign the token
-        const secret = process.env.JWT_SECRET + user.password;
+        const user = await User.findById(id).select("+password").catch(() => null);
+        if (!user) return invalidLink();
 
         try {
-            // Verify token (will throw an error if expired or tampered with)
-            jwt.verify(token, secret);
-        } catch (err) {
-            return res.status(400).json({ success: false, message: 'Invalid or expired password reset link' });
+            const payload = jwt.verify(token, resetSecretFor(user));
+            if (payload.purpose !== "password-reset" || String(payload.id) !== String(user._id)) return invalidLink();
+        } catch {
+            return invalidLink(); // expired, tampered with, or already used
         }
 
-        // Hash the new password
-        // const salt = await bcrypt.genSalt(10);
-        user.password = newPassword
-
+        user.password = newPassword; // hashed by the model's pre-save hook
+        user.accessToken = null;     // log out everywhere: old login tokens stop working
         await user.save();
 
-        res.status(200).json({ success: true, message: 'Password reset successfully!' });
-
+        return res.status(200).json({ success: true, message: "Password reset successfully! Please log in with your new password." });
     } catch (error) {
-        res.status(500).json({ success: false, message: 'Server error: ' + error.message });
+        console.error("[PasswordReset] reset failed:", error);
+        return res.status(500).json({ success: false, message: "Server error" });
     }
 };
 

@@ -64,6 +64,15 @@ const promptSchema = new mongoose.Schema({
         type:Boolean,
         default:false
     },
+
+    // Local file waiting to be uploaded by services/uploadQueue.js; removed once the upload finishes.
+    pendingUpload: {
+        type: {
+            filePath: String,
+            fileType: String,
+        },
+        select: false,
+    },
     category: {
         type: String,
         required: [true, 'Category is required'],

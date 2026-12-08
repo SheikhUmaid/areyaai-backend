@@ -1,3 +1,4 @@
+import 'dotenv/config'; // load .env before reading CLOUDINARY_* below, whatever the import order
 import { v2 as cloudinary } from 'cloudinary';
 
 if (
