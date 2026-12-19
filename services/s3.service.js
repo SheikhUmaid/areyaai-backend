@@ -1,5 +1,5 @@
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
-import { readFileSync } from 'fs';
+import { readFile } from 'node:fs/promises';
 import path from 'path';
 
 // 1. Initialize the S3 Client
@@ -20,7 +20,7 @@ const s3Client = new S3Client({
 export const uploadFile = async (filePath, bucketName, s3Key) => {
     try {
         // Read the file from the local disk
-        const fileContent = readFileSync(filePath); //
+        const fileContent = await readFile(filePath); //
 
         // Prepare the upload parameters
         const params = {
@@ -50,7 +50,7 @@ export const uploadFile = async (filePath, bucketName, s3Key) => {
 
 export const uploadPublicFile = async (filePath, bucketName, s3Key, contentType) => {
     try {
-        const fileContent = readFileSync(filePath);
+        const fileContent = await readFile(filePath);
 
         const params = {
             Bucket: bucketName,
@@ -64,7 +64,7 @@ export const uploadPublicFile = async (filePath, bucketName, s3Key, contentType)
         await s3Client.send(command);
 
         // Construct and return the permanent, non-expiring public URL
-        const publicUrl = `https://${bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${s3Key}`;
+        const publicUrl = `https://${bucketName}.s3.${await s3Client.config.region()}.amazonaws.com/${s3Key}`;
         
         console.log("Permanent Public URL:", publicUrl);
         return publicUrl;

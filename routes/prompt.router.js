@@ -1,5 +1,5 @@
 import { Router } from "express";
-import authMiddleware from "../middlewares/auth.middleware.js";
+import authMiddleware, { optionalAuth } from "../middlewares/auth.middleware.js";
 import localStorage from "../middlewares/multer.middlware.js";
 import {
     uploadPrompt,
@@ -22,6 +22,16 @@ import {
 
 
 const router = Router();
+for (const name of ["id", "userId", "promptId"]) router.param(name, (req, res, next, value) => {
+    if (!/^[a-f0-9]{24}$/i.test(value)) return res.status(400).json({ message: "Invalid ID" });
+    next();
+});
+router.use((req, res, next) => {
+    if (Object.values(req.query).some(value => typeof value !== "string" || value.length > 512)) {
+        return res.status(400).json({ message: "Invalid query" });
+    }
+    next();
+});
 
 
 router.get('/scroll', getPromptsForInfiniteScroll);
@@ -31,7 +41,7 @@ router.get('/trending/copied', getMostCopiedPrompts)
 router.get('/trending/liked', getMostLikedPrompts)
 router.get('/trending/saved', getMostSavedPrompts)
 router.get('/getRelatedPrompts/:id', getRelatedPrompts)
-router.get("/prompt/:promptId", getPromptById);
+router.get("/prompt/:promptId", optionalAuth, getPromptById);
 router.get("/search", getPromptByQuery); // public: used on Explore/Search/Trending, needs no user
 
 router.use(authMiddleware);

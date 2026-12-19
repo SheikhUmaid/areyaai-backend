@@ -1,78 +1,82 @@
-import express from "express";
 import "dotenv/config";
+import express from "express";
+import mongoose from "mongoose";
+import session from "express-session";
+import { MongoStore } from "connect-mongo";
+import passport from "passport";
+import cors from "cors";
+import cookieParser from "cookie-parser";
+import { rateLimit } from "express-rate-limit";
 import userRouter from "./routes/user.router.js";
 import promptRouter from "./routes/prompt.router.js";
 import oauthRouter from "./routes/oauth.router.js";
-import passport from "passport";
-import session from "express-session";
-import "./services/oauth.passport.js";
-import cors from 'cors';
-import cookeParser from "cookie-parser"
+import authMiddleware, { optionalAuth } from "./middlewares/auth.middleware.js";
 import { FRONTEND_URL, NETLIFY_ORIGIN } from "./utils/frontendUrl.js";
+import { clearAuthCookie } from "./utils/authCookie.js";
 
 const app = express();
-
-// Behind nginx/HTTPS: trust the proxy so req.protocol is https. Passport needs this to
-// build the right callback URLs (https://.../auth/google/callback, /auth/facebook/callback).
-app.set('trust proxy', 1);
-
-app.use(cors({
-    origin: [
-        FRONTEND_URL,
-        NETLIFY_ORIGIN,
-        'http://localhost:5173',
-        "https://ailib-fe-dev.zinthlabs.in",
-        "http://ailib-fe-dev.zinthlabs.in",
-        "https://ailib-be-dev.zinthlabs.in",
-        "http://ailib-be-dev.zinthlabs.in",
-    ],
-    credentials: true,               // Allow cookies to be sent across ports
-}));
-
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+const origins = new Set([FRONTEND_URL, NETLIFY_ORIGIN, "http://localhost:5173"]);
+app.use(cors({ origin: [...origins], credentials: true }));
+app.use((req, res, next) => {
+    const origin = req.get("origin");
+    if (origin && !origins.has(origin) && !["GET", "HEAD"].includes(req.method)) {
+        return res.status(403).json({ message: "Origin not allowed" });
+    }
+    next();
+});
 app.use(express.json());
-app.use(cookeParser())
-// The session only holds the short-lived OAuth `state` (CSRF check) during social login.
-app.use(
-    session({
-        secret: process.env.SESSION_SECRET,
-        resave: false,
-        saveUninitialized: false,
-        cookie: {
-            httpOnly: true,
-            sameSite: 'lax',
-            secure: process.env.NODE_ENV === 'production',
-            maxAge: 10 * 60 * 1000, // 10 minutes is plenty for a login round-trip
-        },
-    })
-);
-
+app.use(cookieParser());
 app.use(passport.initialize());
-app.use(passport.session());
 
+app.get("/", (_, res) => res.json({ service: "AreyaAI API" }));
+app.get("/health", (_, res) => {
+    const ready = mongoose.connection.readyState === 1;
+    res.status(ready ? 200 : 503).json({ ready });
+});
 
-// routers
+app.use(["/api/users/login", "/api/users/register", "/api/users/generateResetLink", "/api/users/resetPassword"],
+    rateLimit({ windowMs: 900000, limit: 30, skipSuccessfulRequests: false,
+        message: { message: "Too many requests. Try again in 15 minutes." } }));
 app.use("/api/users", userRouter);
 app.use("/api/prompts", promptRouter);
 
-// Social login: /google, /facebook and their /auth/<provider>/callback routes
-app.use(oauthRouter);
-
-// Check current logged-in user route (session-based, legacy utility)
-app.get('/current-user', (req, res) => {
-    if (req.isAuthenticated()) {
-        res.json({ success: true, user: req.user });
-    } else {
-        res.status(401).json({ success: false, message: 'Not authenticated' });
-    }
-});
-
-// Logout Route (legacy; the app uses POST /api/users/logout)
-app.get('/logout', (req, res, next) => {
-    req.logout((err) => {
-        if (err) return next(err);
-        res.redirect(`${FRONTEND_URL}/login`);
+// Only OAuth needs server-side state. The database connects before the listener starts.
+let oauthSession;
+app.use(["/google", "/facebook", "/auth"], (req, res, next) => {
+    oauthSession ??= session({
+        store: MongoStore.create({ client: mongoose.connection.getClient(), ttl: 600 }),
+        secret: process.env.SESSION_SECRET,
+        resave: false,
+        saveUninitialized: false,
+        cookie: { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 600000 }
     });
+    oauthSession(req, res, next);
+});
+app.use(oauthRouter);
+app.get("/current-user", authMiddleware, (req, res) => res.json({ success: true, user: req.user }));
+app.get("/logout", optionalAuth, async (req, res) => {
+    if (req.user) await req.user.updateOne({ $set: { accessToken: null } });
+    clearAuthCookie(res);
+    res.redirect(FRONTEND_URL + "/login");
 });
 
+app.use((_, res) => res.status(404).json({ message: "Route not found" }));
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err.name === "MulterError") {
+        return res.status(err.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ message: err.message });
+    }
+    if (err.status === 503) return res.status(503).json({ message: "Upload busy. Please retry." });
+    if (err.status === 502) return res.status(502).json({ message: "Media upload failed" });
+    if (err.code === 11000) return res.status(409).json({ message: "Record already exists" });
+    if (err.name === "ValidationError" || err.name === "CastError" || err.status === 400)
+        return res.status(400).json({ message: "Invalid request data" });
+    if (err.status === 415) return res.status(415).json({ message: "Unsupported media type" });
+    if (err.status === 413) return res.status(413).json({ message: "Request too large" });
+    console.error("AreyaAI request failed", err.name, err.code);
+    res.status(500).json({ message: "Server error" });
+});
 
 export default app;

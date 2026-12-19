@@ -1,30 +1,25 @@
 import User from "../models/user.model.js";
 import jwt from "jsonwebtoken";
 
-
-const authMiddleware = async (req, res, next) => {
-    try {
-        const token = req.headers.authorization?.split(" ")[1] || req.cookies?.token;
-        if (!token) {
-            return res.status(401).json({ message: "No token provided" });
+function authenticate(optional) {
+    return async (req, res, next) => {
+        const reject = () => optional ? next() : res.status(401).json({ message: "Unauthorized" });
+        const token = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1] || req.cookies?.token;
+        if (!token) return reject();
+        let decoded;
+        try {
+            decoded = jwt.verify(token, process.env.JWT_SECRET);
+        } catch {
+            return reject();
         }
-
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-        const user = await User.findById(decoded.id).select("+accessToken");
-        if (!user) {
-            return res.status(401).json({ message: "User not found" });
-        }
-
+        if (typeof decoded.id !== "string") return reject();
+        const user = await User.findOne({ _id: decoded.id, accessToken: token });
+        if (!user) return reject();
         req.user = user;
-        if (user.accessToken !== token) {
-            return res.status(401).json({ message: "Invalid token" });
-        }
+        req.authToken = token;
         next();
-    } catch (error) {
-        res.status(401).json({ message: "Unauthorized", error: error.message });
-    }
-};
+    };
+}
 
-
-
-export default authMiddleware;
+export const optionalAuth = authenticate(true);
+export default authenticate(false);

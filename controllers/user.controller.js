@@ -1,169 +1,84 @@
+import bcrypt from "bcrypt";
 import User from "../models/user.model.js";
 import jwt from "jsonwebtoken";
 import { setAuthCookie, clearAuthCookie } from "../utils/authCookie.js";
 import { FRONTEND_URL } from "../utils/frontendUrl.js";
 import { sendEmail } from "../services/email.service.js";
 
-
-const registerUser = async (req, res) => {
-    try {
-        const { fullName, email, password } = req.body;
-
-
-        if (!fullName || !email || !password) {
-            return res.status(400).json({ message: "All fields are required" });
-        }
-
-        // Check if the user already exists
-        const existingUser = await User.findOne({ email });
-        if (existingUser) {
-            return res
-                .status(400)
-                .json({ message: "User already exists" });
-        }
-
-        // Create a new user
-        const newUser = User({ fullName, email, password });
-        await newUser.save();
-        newUser.password = undefined; // Hide the password in the response
-
-        return res.status(201).json({ message: "User registered successfully", user: newUser });
-    } catch (error) {
-        return res.status(500).json({ message: "Server error", error: error.message });
-    }
-};
-
-
-
-const loginUser = async (req, res) => {
-    try {
-        const { email, password } = req.body;
-
-        if (!email || !password) {
-            return res.status(400).json({
-                message: "email and password is required",
-            })
-        }
-
-        // Check if the user exists
-        const user = await User.findOne({ email }).select("+password");
-        if (!user) {
-            return res.status(400).json({ message: "Invalid email or password" });
-        }
-
-        // Accounts created with Google/Facebook have no password; bcrypt would throw on them
-        if (!user.password) {
-            return res.status(400).json({ message: "This account was created with Google or Facebook. Please sign in with that button." });
-        }
-
-        // Check if the password is correct
-        const isMatch = await user.comparePassword(password);
-        if (!isMatch) {
-            return res.status(400).json({ message: "Invalid email or password" });
-        }
-
-        // Generate a JWT token
-        const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, {
-            expiresIn: "100d",
-        });
-        setAuthCookie(res, token);
-        user.accessToken = token;
-
-        await user.save();
-
-        user.password = undefined; // Hide the password in the response
-        return res.status(200).json({ accessToken: token, user });
-    } catch (error) {
-        return res.status(500).json({ message: "Server error", error: error.message });
-    }
-};
-
-
-
-const profile = async (req, res) => {
-    try {
-        const id = req.user._id;
-
-        const user = await User.findById(id);
-        if (!user) {
-            return res.status(404).json({ message: "User not found" });
-        }
-
-        return res.status(200).json({ user });
-    } catch (error) {
-        return res.status(500).json({ message: "Server error", error: error.message });
-    }
-};
-
-const updateProfile = async (req, res) => {
-    try {
-        const id = req.user._id;
-        const { fullName, email, password } = req.body;
-
-        const user = await User.findById(id);
-        if (!user) {
-            return res.status(404).json({ success: false, message: "User not found" })
-        }
-        if (user._id.toString() !== id.toString()) {
-            return res.status(403).json({ success: false, message: "You are not authorized to update this profile" })
-        }
-
-        if (fullName) user.fullName = fullName;
-        if (email) user.email = email;
-        if (password) user.password = password;
-
-        await user.save();
-        user.password = undefined; // Hide the password in the response
-
-        return res.status(200).json({ success: true, message: "Profile updated successfully", user })
-    } catch (error) {
-        return res.status(500).json({ success: false, message: "Server error", error: error.message })
-    }
+function normalizeEmail(value) {
+    if (typeof value !== "string" || value.length > 254) return "";
+    const email = value.trim().toLowerCase();
+    return /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email) ? email : "";
 }
 
-const deleteProfile = async (req, res) => {
-    try {
-        const id = req.user._id;
+const validPassword = value => typeof value === "string" && value.length >= 8 && Buffer.byteLength(value) <= 72;
+const validName = value => typeof value === "string" && value.trim().length > 0 && value.length <= 150;
 
-        const user = await User.findById(id);
-        if (!user) {
-            return res.status(404).json({ success: false, message: "User not found" })
-        }
-        if (user._id.toString() !== id.toString()) {
-            return res.status(403).json({ success: false, message: "You are not authorized to delete this profile" })
-        }
-
-        await User.findByIdAndDelete(id);
-
-        return res.status(200).json({ success: true, message: "Profile deleted successfully" })
-    } catch (error) {
-        return res.status(500).json({ success: false, message: "Server error", error: error.message })
-    }
+async function registerUser(req, res) {
+    const { fullName, password } = req.body ?? {};
+    const email = normalizeEmail(req.body?.email);
+    if (!validName(fullName) || !email)
+        return res.status(400).json({ message: "A name and valid email are required" });
+    if (!validPassword(password))
+        return res.status(400).json({ message: "Password must be at least 8 characters and at most 72 bytes" });
+    if (await User.byEmail(email)) return res.status(409).json({ message: "User already exists" });
+    const user = await User.create({ fullName: fullName.trim(), email, password });
+    res.status(201).json({ message: "User registered successfully", user });
 }
 
-
-const logoutProfile = async (req, res) => {
-    try {
-        const id = req.user._id;
-
-        const user = await User.findById(id);
-        if (!user) {
-            return res.status(404).json({ success: false, message: "User not found" })
-        }
-        if (user._id.toString() !== id.toString()) {
-            return res.status(403).json({ success: false, message: "You are not authorized to update this profile" })
-        }
-        clearAuthCookie(res);
-        user.accessToken = null;
-        await user.save()
-
-        return res.status(200).json({ "message": "Logged out succesfully" })
-    } catch (error) {
-        return res.status(500).json({ "message": "internal server error" })
+async function loginUser(req, res) {
+    const email = normalizeEmail(req.body?.email);
+    const password = req.body?.password;
+    const user = email && await User.byEmail(email).select("+password");
+    if (!user?.password || typeof password !== "string" || !await user.comparePassword(password)) {
+        return res.status(400).json({ message: "Invalid email or password" });
     }
-
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: "100d" });
+    const result = await User.updateOne({ _id: user._id, password: user.password }, { accessToken: token });
+    if (!result.matchedCount) return res.status(401).json({ message: "Please sign in again" });
+    setAuthCookie(res, token);
+    res.json({ accessToken: token, user });
 }
 
+function profile(req, res) {
+    res.json({ user: req.user });
+}
+
+async function updateProfile(req, res) {
+    const { fullName, email, password } = req.body ?? {};
+    const user = req.user;
+    if (fullName !== undefined) {
+        if (!validName(fullName)) return res.status(400).json({ message: "Invalid name" });
+        user.fullName = fullName.trim();
+    }
+    if (email !== undefined) {
+        const address = normalizeEmail(email);
+        if (!address) return res.status(400).json({ message: "Invalid email" });
+        const existing = await User.byEmail(address);
+        if (existing && !existing._id.equals(user._id))
+            return res.status(409).json({ message: "Email already in use" });
+        user.email = address;
+    }
+    if (password !== undefined && password !== "") {
+        if (!validPassword(password))
+            return res.status(400).json({ message: "Password must be at least 8 characters and at most 72 bytes" });
+        user.password = password;
+    }
+    await user.save();
+    res.json({ success: true, message: "Profile updated successfully", user });
+}
+
+async function deleteProfile(req, res) {
+    await User.deleteOne({ _id: req.user._id });
+    clearAuthCookie(res);
+    res.json({ success: true, message: "Profile deleted successfully" });
+}
+
+async function logoutProfile(req, res) {
+    await User.updateOne({ _id: req.user._id, accessToken: req.authToken }, { accessToken: null });
+    clearAuthCookie(res);
+    res.json({ message: "Logged out successfully" });
+}
 
 // Reset tokens are signed with a per-user secret that includes the current password
 // hash, so a link stops working as soon as the password changes (single use).
@@ -175,7 +90,7 @@ const lastResetRequest = new Map(); // email -> timestamp, limits email spam
 
 const generateResetPasswordLink = async (req, res) => {
     try {
-        const email = typeof req.body.email === "string" ? req.body.email.trim() : "";
+        const email = normalizeEmail(req.body?.email);
         if (!email) {
             return res.status(400).json({ success: false, message: "Email is required" });
         }
@@ -187,8 +102,9 @@ const generateResetPasswordLink = async (req, res) => {
         const now = Date.now();
         if (now - (lastResetRequest.get(email) || 0) < RESET_COOLDOWN_MS) return;
         lastResetRequest.set(email, now);
+        setTimeout(() => lastResetRequest.delete(email), RESET_COOLDOWN_MS).unref();
 
-        const user = await User.findOne({ email }).select("+password");
+        const user = await User.byEmail(email).select("+password");
         if (!user) return;
 
         const resetToken = jwt.sign({ id: user._id, purpose: "password-reset" }, resetSecretFor(user), { expiresIn: "15m" });
@@ -196,10 +112,10 @@ const generateResetPasswordLink = async (req, res) => {
 
         await sendEmail({
             to: user.email,
-            subject: "Reset your password",
-            text: `Hi ${user.fullName},\n\nUse this link to reset your password (valid for 15 minutes):\n${resetUrl}\n\nIf you didn't ask for this, you can ignore this email.`,
+            subject: "Reset your AreyaAI password",
+            text: `Hi ${user.fullName},\n\nUse this link to reset your AreyaAI password (valid for 15 minutes):\n${resetUrl}\n\nIf you didn't ask for this, you can ignore this email.`,
             html: `<p>Hi ${escapeHtml(user.fullName)},</p>
-<p>Use the link below to reset your password. It is valid for 15 minutes.</p>
+<p>Use the link below to reset your AreyaAI password. It is valid for 15 minutes.</p>
 <p><a href="${resetUrl}">Reset my password</a></p>
 <p>If you didn't ask for this, you can ignore this email.</p>`,
         });
@@ -212,22 +128,22 @@ const generateResetPasswordLink = async (req, res) => {
 const escapeHtml = (value = "") =>
     String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-
 const resetPassword = async (req, res) => {
     const invalidLink = () => res.status(400).json({ success: false, message: "Invalid or expired password reset link" });
     try {
         // id and token come from the link's query string (?id=...&token=...)
         const { id, token } = req.query;
-        const { newPassword } = req.body;
+        const { newPassword } = req.body ?? {};
 
         if (!id || !token || !newPassword) {
             return res.status(400).json({ success: false, message: "All fields are required" });
         }
-        if (typeof newPassword !== "string" || newPassword.length < 8) {
-            return res.status(400).json({ success: false, message: "Password must be at least 8 characters" });
+        if (!validPassword(newPassword)) {
+            return res.status(400).json({ success: false, message: "Password must be at least 8 characters and at most 72 bytes" });
         }
 
-        const user = await User.findById(id).select("+password").catch(() => null);
+        if (typeof id !== "string" || !/^[a-f0-9]{24}$/i.test(id) || typeof token !== "string") return invalidLink();
+        const user = await User.findById(id).select("+password");
         if (!user) return invalidLink();
 
         try {
@@ -237,9 +153,11 @@ const resetPassword = async (req, res) => {
             return invalidLink(); // expired, tampered with, or already used
         }
 
-        user.password = newPassword; // hashed by the model's pre-save hook
-        user.accessToken = null;     // log out everywhere: old login tokens stop working
-        await user.save();
+        const result = await User.updateOne({ _id: id, password: user.password ?? null }, {
+            $set: { password: await bcrypt.hash(newPassword, 10), accessToken: null }
+        });
+        if (!result.matchedCount) return invalidLink();
+        clearAuthCookie(res);
 
         return res.status(200).json({ success: true, message: "Password reset successfully! Please log in with your new password." });
     } catch (error) {
@@ -247,7 +165,5 @@ const resetPassword = async (req, res) => {
         return res.status(500).json({ success: false, message: "Server error" });
     }
 };
-
-
 
 export { registerUser, loginUser, profile, updateProfile, deleteProfile, logoutProfile, generateResetPasswordLink, resetPassword };

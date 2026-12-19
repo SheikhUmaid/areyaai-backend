@@ -11,6 +11,7 @@ const userSchema = new mongoose.Schema({
         type: String,
         required: true,
         unique: true,
+        trim: true,
     },
     password: {
         type: String,
@@ -36,12 +37,18 @@ const userSchema = new mongoose.Schema({
     }
 },
     {
-        timestamps: true
+        timestamps: true,
+        toJSON: { transform(_, data) {
+            delete data.password;
+            delete data.accessToken;
+            delete data.googleId;
+            delete data.facebookId;
+        } }
     }
 );
 
 
-userSchema.pre('save', async function (next) {
+userSchema.pre('save', async function () {
     if (!this.isModified('password')) {
         return;
     }
@@ -55,6 +62,9 @@ const comparePassword = async function (candidatePassword) {
 };
 
 userSchema.methods.comparePassword = comparePassword;
+userSchema.statics.byEmail = function (email) {
+    return this.findOne({ email }).collation({ locale: "en", strength: 2 });
+};
 const User = mongoose.model('User', userSchema);
 
 

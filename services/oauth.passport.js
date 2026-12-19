@@ -32,6 +32,9 @@ async function findOrCreateUser({ idField, providerId, email, emailVerified, ful
     let user = await User.findOne({ [idField]: providerId });
     if (user) return user;
 
+    if (idField === "googleId" && !emailVerified) {
+        throw new OAuthLoginError("email_unverified", "Google did not verify this address");
+    }
     if (!email) {
         throw new OAuthLoginError("no_email", "The provider did not share an email address");
     }
@@ -39,9 +42,9 @@ async function findOrCreateUser({ idField, providerId, email, emailVerified, ful
     // Already registered with this email (password or the other provider): link the
     // account, but only when the provider has verified the email, so nobody can take
     // over an account by putting someone else's address on their social profile.
-    user = await User.findOne({ email });
+    user = await User.byEmail(email);
     if (user) {
-        if (!emailVerified) {
+        if (!emailVerified || (user[idField] && user[idField] !== providerId)) {
             throw new OAuthLoginError("email_unverified", "Email is not verified with the provider");
         }
         user[idField] = providerId;
@@ -54,7 +57,7 @@ async function findOrCreateUser({ idField, providerId, email, emailVerified, ful
 
 const verify = (idField, getEmailVerified) => async (accessToken, refreshToken, profile, done) => {
     try {
-        const email = profile.emails?.[0]?.value;
+        const email = profile.emails?.[0]?.value?.trim().toLowerCase();
         const user = await findOrCreateUser({
             idField,
             providerId: profile.id,
@@ -107,5 +110,3 @@ if (isSet(process.env.FACEBOOK_APP_ID) && isSet(process.env.FACEBOOK_APP_SECRET)
 console.log(`[OAuth] social login enabled for: ${[...enabledProviders].join(", ") || "none (add keys to .env)"}`);
 
 // Only used by the legacy /current-user and /logout routes; social login itself uses the JWT cookie.
-passport.serializeUser((user, done) => done(null, user));
-passport.deserializeUser((user, done) => done(null, user));

@@ -13,11 +13,9 @@ const ALLOWED_TYPES = [
 ];
 
 const storage = multer.diskStorage({
-    destination(_, __, cb) {
-        cb(null, "./promptImages");
-    },
+    destination: "./promptImages",
     filename(_, file, cb) {
-        cb(null, "" + uuidv4() + "-" + file.originalname);
+        cb(null, uuidv4());
     }
 });
 
@@ -25,9 +23,9 @@ const fileFilter = (_, file, cb) => {
     if (ALLOWED_TYPES.includes(file.mimetype)) {
         cb(null, true);
     } else {
-        cb(new Error(`Unsupported file type: ${file.mimetype}. Allowed: JPG, PNG, WebP, GIF, MP4, WebM`), false);
+        cb(Object.assign(new Error("Unsupported media type"), { status: 415 }));
     }
 };
 
-const localStorage = multer({ storage, fileFilter, limits: { fileSize: 50 * 1024 * 1024 } }); // 50MB limit
+const localStorage = multer({ storage, fileFilter, limits: { fields: 12, fieldSize: 100000, files: 1, fileSize: 50 * 1024 * 1024 } }); // 50MB limit
 export default localStorage;

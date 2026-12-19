@@ -1,16 +1,8 @@
-FROM node:22-alpine
-
-
-
-
+FROM node:24-alpine
+WORKDIR /app
 COPY package*.json ./
-
-RUN npm i
-
+RUN npm ci --omit=dev && mkdir promptImages && chown node:node promptImages
 COPY . .
-
-EXPOSE 3000
-
-
-CMD [ "npm", "run", "prod" ]
-
+USER node
+EXPOSE 5000
+CMD ["npm", "start"]

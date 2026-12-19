@@ -65,7 +65,7 @@ const promptSchema = new mongoose.Schema({
         default:false
     },
 
-    // Local file waiting to be uploaded by services/uploadQueue.js; removed once the upload finishes.
+    // Legacy records awaiting recovery from local storage.
     pendingUpload: {
         type: {
             filePath: String,

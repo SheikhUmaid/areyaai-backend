@@ -21,6 +21,7 @@ const savedPromptSchema = new mongoose.Schema({
 }
 );
 
+savedPromptSchema.index({ promptId: 1 });
 savedPromptSchema.index({ userId: 1, promptId: 1 }, { unique: true });
 
 export default mongoose.model("SavedPrompt", savedPromptSchema);
