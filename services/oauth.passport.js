@@ -24,35 +24,30 @@ export class OAuthLoginError extends Error {
     }
 }
 
-/**
- * Find the user for a social profile, linking or creating the account as needed.
- * @param {"googleId"|"facebookId"} idField
- */
+// A provider ID identifies a returning user. Matching email alone never grants
+// access to a pre-existing password or other provider account.
 async function findOrCreateUser({ idField, providerId, email, emailVerified, fullName }) {
-    let user = await User.findOne({ [idField]: providerId });
-    if (user) return user;
-
+    if (typeof providerId !== "string" || !providerId.trim()) {
+        throw new OAuthLoginError("invalid_profile", "Missing provider ID");
+    }
+    const existing = await User.findOne({ [idField]: providerId });
+    if (existing) return existing;
+    if (!email || !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email) || email.length > 254) {
+        throw new OAuthLoginError("no_email", "A valid email is required");
+    }
     if (idField === "googleId" && !emailVerified) {
         throw new OAuthLoginError("email_unverified", "Google did not verify this address");
     }
-    if (!email) {
-        throw new OAuthLoginError("no_email", "The provider did not share an email address");
+    const conflict = () => new OAuthLoginError("account_exists", "Use your existing sign-in method");
+    if (await User.byEmail(email)) throw conflict();
+    try {
+        return await User.create({ [idField]: providerId, email, fullName: fullName?.trim() || email.split("@")[0] });
+    } catch (error) {
+        if (error.code !== 11000) throw error;
+        const concurrent = await User.findOne({ [idField]: providerId });
+        if (concurrent) return concurrent;
+        throw conflict();
     }
-
-    // Already registered with this email (password or the other provider): link the
-    // account, but only when the provider has verified the email, so nobody can take
-    // over an account by putting someone else's address on their social profile.
-    user = await User.byEmail(email);
-    if (user) {
-        if (!emailVerified || (user[idField] && user[idField] !== providerId)) {
-            throw new OAuthLoginError("email_unverified", "Email is not verified with the provider");
-        }
-        user[idField] = providerId;
-        await user.save();
-        return user;
-    }
-
-    return User.create({ [idField]: providerId, email, fullName: fullName || email.split("@")[0] });
 }
 
 const verify = (idField, getEmailVerified) => async (accessToken, refreshToken, profile, done) => {
@@ -100,13 +95,10 @@ if (isSet(process.env.FACEBOOK_APP_ID) && isSet(process.env.FACEBOOK_APP_SECRET)
                 proxy: true,
                 state: true,
             },
-            // Facebook only returns an email the person has confirmed.
-            verify("facebookId", () => true)
+            verify("facebookId", () => false)
         )
     );
     enabledProviders.add("facebook");
 }
 
 console.log(`[OAuth] social login enabled for: ${[...enabledProviders].join(", ") || "none (add keys to .env)"}`);
-
-// Only used by the legacy /current-user and /logout routes; social login itself uses the JWT cookie.

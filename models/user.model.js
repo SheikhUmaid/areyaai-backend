@@ -48,6 +48,10 @@ const userSchema = new mongoose.Schema({
 );
 
 
+for (const field of ["googleId", "facebookId"]) {
+    userSchema.index({ [field]: 1 }, { unique: true, partialFilterExpression: { [field]: { $type: "string" } } });
+}
+
 userSchema.pre('save', async function () {
     if (!this.isModified('password')) {
         return;

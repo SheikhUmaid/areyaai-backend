@@ -31,13 +31,20 @@ for (const [provider, { scope }] of Object.entries(PROVIDERS)) {
     router.get(`/auth/${provider}/callback`, (req, res, next) => {
         if (!enabledProviders.has(provider)) return loginError(res, `${provider}_unavailable`);
 
-        passport.authenticate(provider, { session: false }, async (error, user) => {
+        if (req.query.error === "access_denied" || req.query.error_code === "200") {
+            return loginError(res, provider + "_cancelled");
+        }
+        if (req.query.error || req.query.error_code) return loginError(res, provider);
+        if (!req.query.code || typeof req.query.code !== "string" || typeof req.query.state !== "string") {
+            return loginError(res, "session_expired");
+        }
+        passport.authenticate(provider, { session: false }, async (error, user, info, status) => {
             try {
                 if (error) {
-                    if (!(error instanceof OAuthLoginError)) console.error(`[OAuth] ${provider} login failed:`, error);
+                    if (!(error instanceof OAuthLoginError)) console.error(`[OAuth] ${provider} login failed:`, error.name);
                     return loginError(res, error instanceof OAuthLoginError ? error.code : provider);
                 }
-                // No user and no error: the person cancelled or denied access
+                if (status === 403) return loginError(res, "session_expired");
                 if (!user) return loginError(res, `${provider}_cancelled`);
 
                 const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: "100d" });
@@ -46,7 +53,7 @@ for (const [provider, { scope }] of Object.entries(PROVIDERS)) {
                 setAuthCookie(res, token);
                 return res.redirect(`${FRONTEND_URL}/explore`);
             } catch (callbackError) {
-                console.error(`[OAuth] ${provider} callback error:`, callbackError);
+                console.error(`[OAuth] ${provider} callback error:`, callbackError.name);
                 return loginError(res, provider);
             }
         })(req, res, next);

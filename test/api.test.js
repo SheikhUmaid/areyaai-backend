@@ -1,3 +1,4 @@
+import passport from "passport";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -14,7 +15,7 @@ let db, server, url;
 before(async () => {
     Object.assign(process.env, {
         NODE_ENV: "production", JWT_SECRET: "test-only", SESSION_SECRET: "test-session",
-        FRONTEND_URL: origin, FACEBOOK_APP_ID: "", GOOGLE_CLIENT_ID: "test-id",
+        FRONTEND_URL: origin, FACEBOOK_APP_ID: "test-facebook", FACEBOOK_APP_SECRET: "test-secret", GOOGLE_CLIENT_ID: "test-id",
         GOOGLE_CLIENT_SECRET: "test-secret"
     });
     db = await MongoMemoryServer.create();
@@ -57,12 +58,79 @@ test("readiness, credentialed CORS, Google redirect and disabled Facebook", asyn
     assert.equal(res.headers.get("access-control-allow-credentials"), "true");
     const blocked = await fetch(url, { method: "POST", headers: { origin: origin + ".invalid" } });
     assert.equal(blocked.status, 403);
+    const { enabledProviders } = await import("../services/oauth.passport.js");
+    enabledProviders.delete("facebook");
     const disabled = await fetch(url + "/facebook", { redirect: "manual" });
+    enabledProviders.add("facebook");
     assert.equal(disabled.headers.get("location"), origin + "/login?error=facebook_unavailable");
     const google = await fetch(url + "/google", { redirect: "manual", headers: { "x-forwarded-proto": "https" } });
     assert.equal(google.status, 302);
     assert.match(google.headers.get("set-cookie"), /Secure/);
     assert.ok(new URL(google.headers.get("location")).searchParams.get("state"));
+});
+
+test("Facebook and Google callbacks, identity conflicts and provider failures", async t => {
+    const headers = { "x-forwarded-proto": "https" };
+    const options = { headers, redirect: "manual" };
+    const location = res => res.headers.get("location");
+    const failed = (res, code) => {
+        assert.equal(location(res), origin + "/login?error=" + code);
+        assert.doesNotMatch(res.headers.get("set-cookie") ?? "", /token=/);
+    };
+    let profile;
+    let failExchange = false;
+    for (const provider of ["facebook", "google"]) {
+        // Keep Passport's redirect, session state validation and verification callback.
+        // Replace only the two network calls made to each identity provider.
+        const strategy = passport._strategy(provider);
+        t.mock.method(strategy._oauth2, "getOAuthAccessToken", (code, params, done) => {
+            if (failExchange) return done(new Error("Test provider offline"));
+            done(null, "provider-token", null, {});
+        });
+        t.mock.method(strategy, "userProfile", (token, done) => done(null, profile));
+    }
+    async function signIn(provider, stateOverride) {
+        const start = await fetch(url + "/" + provider, options);
+        const auth = new URL(location(start));
+        assert.equal(auth.searchParams.get("redirect_uri"), url.replace("http:", "https:") + "/auth/" + provider + "/callback");
+        assert.match(auth.searchParams.get("scope"), /email/);
+        const cookie = start.headers.get("set-cookie").split(";")[0];
+        const query = new URLSearchParams({ code: "test", state: stateOverride ?? auth.searchParams.get("state") });
+        return fetch(url + "/auth/" + provider + "/callback?" + query, {
+            redirect: "manual", headers: { ...headers, cookie }
+        });
+    }
+    const callback = url + "/auth/facebook/callback";
+    failed(await fetch(callback + "?error=access_denied", options), "facebook_cancelled");
+    failed(await fetch(callback, options), "session_expired");
+    failed(await signIn("facebook", "expired"), "session_expired");
+    profile = { id: "fb-1", displayName: "Ada" };
+    failed(await signIn("facebook"), "no_email");
+    profile.emails = [{ value: "Ada@example.com" }];
+    const success = await signIn("facebook");
+    assert.equal(location(success), origin + "/explore");
+    const cookie = success.headers.get("set-cookie").split(";")[0];
+    const { user } = await request("/api/users/profile", 200, "GET", undefined, cookie);
+    assert.equal(user.email, "ada@example.com");
+    assert.equal(user.facebookId, undefined);
+    assert.equal(await User.countDocuments({ facebookId: "fb-1" }), 1);
+    profile = { id: "fb-1" };
+    assert.equal(location(await signIn("facebook")), origin + "/explore");
+    profile = { id: "fb-2", emails: [{ value: "ada@example.com" }] };
+    failed(await signIn("facebook"), "account_exists");
+    await account("PasswordOnly");
+    profile.emails = [{ value: "PASSWORDONLY@example.com" }];
+    failed(await signIn("facebook"), "account_exists");
+    assert.equal((await User.byEmail("passwordonly@example.com")).facebookId, undefined);
+    profile = { id: "g-1", emails: [{ value: "ada@example.com" }], _json: { email_verified: false } };
+    failed(await signIn("google"), "email_unverified");
+    profile._json.email_verified = true;
+    failed(await signIn("google"), "account_exists");
+    profile.emails = [{ value: "google@example.com" }];
+    assert.equal(location(await signIn("google")), origin + "/explore");
+    failed(await signIn("facebook"), "account_exists");
+    failExchange = true;
+    failed(await signIn("facebook"), "facebook");
 });
 
 test("account validation and logout revoke access", async () => {
