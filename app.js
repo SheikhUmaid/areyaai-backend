@@ -8,7 +8,7 @@ import session from "express-session";
 import "./services/oauth.passport.js";
 import cors from 'cors';
 import cookeParser from "cookie-parser"
-import { FRONTEND_URL } from "./utils/frontendUrl.js";
+import { FRONTEND_URL, NETLIFY_ORIGIN } from "./utils/frontendUrl.js";
 
 const app = express();
 
@@ -19,6 +19,7 @@ app.set('trust proxy', 1);
 app.use(cors({
     origin: [
         FRONTEND_URL,
+        NETLIFY_ORIGIN,
         'http://localhost:5173',
         "https://ailib-fe-dev.zinthlabs.in",
         "http://ailib-fe-dev.zinthlabs.in",
