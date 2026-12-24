@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "smtp:verify": "node scripts/verify-smtp.js",
     "start": "node index.js",
     "dev": "nodemon index.js",
     "prod": "node index.js"
@@ -36,6 +37,7 @@
   },
   "devDependencies": {
     "mongodb-memory-server-core": "^12.1.0",
-    "nodemon": "^3.1.14"
+    "nodemon": "^3.1.14",
+    "smtp-server": "^3.23.1"
   }
 }

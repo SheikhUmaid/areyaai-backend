@@ -8,24 +8,55 @@ import { v2 as cloudinary } from "cloudinary";
 import sharp from "sharp";
 import Prompt from "../models/prompt.model.js";
 import User from "../models/user.model.js";
-import jwt from "jsonwebtoken";
+import { SMTPServer } from "smtp-server";
+import nodemailer from "nodemailer";
+import { text } from "node:stream/consumers";
 
 const origin = "https://areyaai.netlify.app";
 let db, server, url;
-before(async () => {
+const inbox = [];
+const smtp = new SMTPServer({
+    logger: false,
+    disableReverseLookup: true,
+    onAuth(auth, session, done) {
+        if (!session.secure || auth.username !== "test" || auth.password !== "local-only") {
+            return done(new Error("Expected authenticated STARTTLS"));
+        }
+        done(null, { user: auth.username });
+    },
+    onData(stream, session, done) {
+        text(stream).then(message => {
+            inbox.push({ envelope: session.envelope, message });
+            done();
+        }, done);
+    }
+});
+before(async t => {
+    smtp.listen(0, "127.0.0.1");
+    await once(smtp.server, "listening");
     Object.assign(process.env, {
+        SMTP_HOST: "127.0.0.1", SMTP_PORT: String(smtp.server.address().port),
+        SMTP_USER: "test", SMTP_PASS: "local-only", MAIL_FROM: "Areyaai <sender@example.org>",
         NODE_ENV: "production", JWT_SECRET: "test-only", SESSION_SECRET: "test-session",
         FRONTEND_URL: origin, FACEBOOK_APP_ID: "test-facebook", FACEBOOK_APP_SECRET: "test-secret", GOOGLE_CLIENT_ID: "test-id",
         GOOGLE_CLIENT_SECRET: "test-secret"
     });
     db = await MongoMemoryServer.create();
     await mongoose.connect(db.getUri());
+    // Only the loopback server uses smtp-server's self-signed fixture certificate.
+    const createTransport = nodemailer.createTransport;
+    t.mock.method(nodemailer, "createTransport", options => {
+        assert.equal(options.host, "127.0.0.1");
+        assert.equal(options.port, smtp.server.address().port);
+        return createTransport({ ...options, tls: { rejectUnauthorized: false } });
+    });
     const { default: app } = await import("../app.js");
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
     url = "http://127.0.0.1:" + server.address().port;
 });
 after(async () => {
+    smtp.close();
     server?.close();
     await mongoose.disconnect();
     await db?.stop();
@@ -142,15 +173,36 @@ test("account validation and logout revoke access", async () => {
     await request("/api/users/profile", 401, "GET", undefined, cookie);
 });
 
-test("a password reset link can only be consumed once", async () => {
+test("SMTP delivers a single-use reset link and confirms the password change", async t => {
+    const { verifySmtp } = await import("../services/email.service.js");
+    await verifySmtp();
+    assert.equal(inbox.length, 0);
     const { user, cookie } = await account("Reset");
-    const record = await User.findById(user._id).select("+password");
-    const token = jwt.sign({ id: user._id, purpose: "password-reset" }, "test-only:reset:" + record.password);
-    const path = "/api/users/resetPassword?id=" + user._id + "&token=" + token;
+    const generate = email => request("/api/users/generateResetLink", 200, "POST", { email });
+    const unknown = await generate("unknown@example.com");
+    assert.deepEqual(await generate(user.email), unknown);
+    assert.deepEqual(await generate(user.email.toUpperCase()), unknown);
+    await t.waitFor(() => assert.equal(inbox.length, 1));
+    const { envelope, message } = inbox[0];
+    assert.equal(envelope.mailFrom.address, "sender@example.org");
+    assert.deepEqual(envelope.rcptTo.map(r => r.address), [user.email]);
+    assert.match(message, /Subject: Reset your Areyaai password/);
+    assert.match(message, /text\/html/);
+    assert.match(message, /15 minutes/);
+    // Join quoted-printable soft line breaks in the plain text part.
+    const plain = message.replace(/=\r?\n/g, "").replaceAll("=3D", "=");
+    const link = new URL(plain.match(/https:\/\/[^\s]+/)[0]);
+    assert.equal(link.origin + link.pathname, origin + "/reset-password");
+    assert.equal(link.searchParams.get("id"), user._id);
+    assert.ok(link.searchParams.get("token"));
+    const path = "/api/users/resetPassword" + link.search;
     const body = { newPassword: "Changed-123" };
     await request(path, 200, "POST", body);
     await request(path, 400, "POST", body);
     await request("/api/users/profile", 401, "GET", undefined, cookie);
+    await t.waitFor(() => assert.equal(inbox.length, 2));
+    assert.match(inbox[1].message, /Subject: Your Areyaai password was changed/);
+    assert.doesNotMatch(inbox[1].message, /token=|Changed-123/);
 });
 
 const fields = { promptTitle: "Sun", promptContent: "Sunrise", category: "Nature", aiTool: "ChatGPT" };

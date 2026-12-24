@@ -1,38 +1,40 @@
 import "dotenv/config";
 import nodemailer from "nodemailer";
 
-/**
- * Sends email over SMTP (works with Gmail, Resend, Brevo, Mailgun, SES, ...).
- * Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and MAIL_FROM in .env.
- *
- * Without SMTP settings in development, the email is printed to the server log
- * instead, so the reset flow can still be tested locally. In production it fails.
- */
+export function smtpConfig(env) {
+    const host = env.SMTP_HOST?.trim();
+    const user = env.SMTP_USER?.trim();
+    const pass = env.SMTP_PASS;
+    const from = env.MAIL_FROM?.trim() || user;
+    const port = Number(env.SMTP_PORT?.trim() || 587);
+    if (!host || !user || !pass?.trim() || !from?.includes("@") || /[\r\n]/.test(from)
+        || !Number.isInteger(port) || port < 1 || port > 65535) return null;
 
-const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+    return {
+        from,
+        options: {
+            host, port, auth: { user, pass },
+            secure: port === 465,
+            requireTLS: port !== 465,
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+            socketTimeout: 20000,
+            disableFileAccess: true,
+            disableUrlAccess: true,
+        },
+    };
+}
 
-const transporter = smtpConfigured
-    ? nodemailer.createTransport({
-        host: process.env.SMTP_HOST,
-        port: Number(process.env.SMTP_PORT) || 587,
-        secure: Number(process.env.SMTP_PORT) === 465, // 465 = TLS from the start, 587 = STARTTLS
-        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-    })
-    : null;
+const config = smtpConfig(process.env);
+const transport = config && nodemailer.createTransport(config.options);
+export const emailConfigured = Boolean(transport);
+
+export async function verifySmtp() {
+    if (!transport) throw new Error("SMTP is not configured");
+    await transport.verify();
+}
 
 export async function sendEmail({ to, subject, text, html }) {
-    if (!transporter) {
-        if (process.env.NODE_ENV === "production") {
-            throw new Error("SMTP is not configured (set SMTP_HOST, SMTP_USER, SMTP_PASS)");
-        }
-        console.log(`\n[Email] SMTP not configured - email NOT sent. Development preview:\n  To: ${to}\n  Subject: ${subject}\n  ${text}\n`);
-        return;
-    }
-    await transporter.sendMail({
-        from: process.env.MAIL_FROM || process.env.SMTP_USER,
-        to,
-        subject,
-        text,
-        html,
-    });
+    if (!transport) throw new Error("SMTP is not configured");
+    await transport.sendMail({ from: config.from, to: { address: to }, subject, text, html });
 }

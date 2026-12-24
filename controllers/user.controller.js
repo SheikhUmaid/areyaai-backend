@@ -2,8 +2,8 @@ import bcrypt from "bcrypt";
 import User from "../models/user.model.js";
 import jwt from "jsonwebtoken";
 import { setAuthCookie, clearAuthCookie } from "../utils/authCookie.js";
-import { FRONTEND_URL } from "../utils/frontendUrl.js";
-import { sendEmail } from "../services/email.service.js";
+import { emailConfigured } from "../services/email.service.js";
+import { resetMinutes, sendResetLink, sendResetConfirmation } from "../services/accountMail.js";
 
 function normalizeEmail(value) {
     if (typeof value !== "string" || value.length > 254) return "";
@@ -84,7 +84,7 @@ async function logoutProfile(req, res) {
 // hash, so a link stops working as soon as the password changes (single use).
 const resetSecretFor = (user) => `${process.env.JWT_SECRET}:reset:${user.password || ""}`;
 
-const RESET_LINK_SENT = "If an account exists for that email, we've sent a password reset link.";
+const RESET_LINK_SENT = "If an account exists for that email, you will receive a password reset link.";
 const RESET_COOLDOWN_MS = 60 * 1000;
 const lastResetRequest = new Map(); // email -> timestamp, limits email spam
 
@@ -93,6 +93,10 @@ const generateResetPasswordLink = async (req, res) => {
         const email = normalizeEmail(req.body?.email);
         if (!email) {
             return res.status(400).json({ success: false, message: "Email is required" });
+        }
+
+        if (!emailConfigured) {
+            return res.status(503).json({ success: false, message: "Password recovery is temporarily unavailable. Please try again later." });
         }
 
         // Same answer whether or not the account exists, so this can't be used to
@@ -107,26 +111,13 @@ const generateResetPasswordLink = async (req, res) => {
         const user = await User.byEmail(email).select("+password");
         if (!user) return;
 
-        const resetToken = jwt.sign({ id: user._id, purpose: "password-reset" }, resetSecretFor(user), { expiresIn: "15m" });
-        const resetUrl = `${FRONTEND_URL}/reset-password?id=${user._id}&token=${resetToken}`;
-
-        await sendEmail({
-            to: user.email,
-            subject: "Reset your AreyaAI password",
-            text: `Hi ${user.fullName},\n\nUse this link to reset your AreyaAI password (valid for 15 minutes):\n${resetUrl}\n\nIf you didn't ask for this, you can ignore this email.`,
-            html: `<p>Hi ${escapeHtml(user.fullName)},</p>
-<p>Use the link below to reset your AreyaAI password. It is valid for 15 minutes.</p>
-<p><a href="${resetUrl}">Reset my password</a></p>
-<p>If you didn't ask for this, you can ignore this email.</p>`,
-        });
+        const resetToken = jwt.sign({ id: user._id, purpose: "password-reset" }, resetSecretFor(user), { expiresIn: `${resetMinutes}m` });
+        await sendResetLink(user, resetToken);
     } catch (error) {
-        console.error("[PasswordReset] could not send reset email:", error.message);
+        console.error("[PasswordReset] could not send reset email", error.code || error.name, error.responseCode || "");
         if (!res.headersSent) res.status(500).json({ success: false, message: "Server error" });
     }
 };
-
-const escapeHtml = (value = "") =>
-    String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 const resetPassword = async (req, res) => {
     const invalidLink = () => res.status(400).json({ success: false, message: "Invalid or expired password reset link" });
@@ -158,6 +149,10 @@ const resetPassword = async (req, res) => {
         });
         if (!result.matchedCount) return invalidLink();
         clearAuthCookie(res);
+
+        // A delivery failure must never turn a completed password change into an API error.
+        if (emailConfigured) sendResetConfirmation(user.email).catch(error =>
+            console.error("[PasswordReset] could not send confirmation", error.code || error.name, error.responseCode || ""));
 
         return res.status(200).json({ success: true, message: "Password reset successfully! Please log in with your new password." });
     } catch (error) {
