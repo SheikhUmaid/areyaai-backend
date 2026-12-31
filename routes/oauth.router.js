@@ -27,8 +27,24 @@ for (const [provider, { scope }] of Object.entries(PROVIDERS)) {
         passport.authenticate(provider, { scope, session: false })(req, res, next);
     });
 
-    // 2. Callback: provider sends the user back here
-    router.get(`/auth/${provider}/callback`, (req, res, next) => {
+    // Google still calls Render. Finish on the app origin where the browser
+    // holds Passport's state cookie and can receive the API session cookie.
+    const relayGoogle = provider === "google" && process.env.NODE_ENV === "production";
+    const callback = `/auth/${provider}/callback`;
+    const finish = relayGoogle ? "/auth/google/complete" : callback;
+    if (relayGoogle) {
+        router.get(callback, (req, res) => {
+            res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+            if (req.query.error) return loginError(res, req.query.error === "access_denied" ? "google_cancelled" : "google");
+            const { code, state } = req.query;
+            if (typeof code !== "string" || !code || typeof state !== "string" || !state)
+                return loginError(res, "session_expired");
+            return res.redirect(FRONTEND_URL + finish + "?" + new URLSearchParams({ code, state }));
+        });
+    }
+
+    router.get(finish, (req, res, next) => {
+        if (relayGoogle) res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
         if (!enabledProviders.has(provider)) return loginError(res, `${provider}_unavailable`);
 
         if (req.query.error === "access_denied" || req.query.error_code === "200") {

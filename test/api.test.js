@@ -13,6 +13,7 @@ import nodemailer from "nodemailer";
 import { text } from "node:stream/consumers";
 
 const origin = "https://areyaai.netlify.app";
+const render = "https://areyaai-backend.onrender.com";
 let db, server, url;
 const inbox = [];
 const smtp = new SMTPServer({
@@ -38,7 +39,7 @@ before(async t => {
         RESEND_API_KEY: "", SMTP_HOST: "127.0.0.1", SMTP_PORT: String(smtp.server.address().port),
         SMTP_USER: "test", SMTP_PASS: "local-only", MAIL_FROM: "Areyaai <sender@example.org>",
         NODE_ENV: "production", JWT_SECRET: "test-only", SESSION_SECRET: "test-session",
-        FRONTEND_URL: origin, FACEBOOK_APP_ID: "test-facebook", FACEBOOK_APP_SECRET: "test-secret", GOOGLE_CLIENT_ID: "test-id",
+        FRONTEND_URL: origin, RENDER_EXTERNAL_URL: render, FACEBOOK_APP_ID: "test-facebook", FACEBOOK_APP_SECRET: "test-secret", GOOGLE_CLIENT_ID: "test-id",
         GOOGLE_CLIENT_SECRET: "test-secret"
     });
     db = await MongoMemoryServer.create();
@@ -122,6 +123,7 @@ test("Facebook and Google callbacks, identity conflicts and provider failures", 
         // Replace only the two network calls made to each identity provider.
         const strategy = passport._strategy(provider);
         t.mock.method(strategy._oauth2, "getOAuthAccessToken", (code, params, done) => {
+            if (provider === "google") assert.equal(params.redirect_uri, render + "/auth/google/callback");
             if (failExchange) return done(new Error("Test provider offline"));
             done(null, "provider-token", null, {});
         });
@@ -130,11 +132,21 @@ test("Facebook and Google callbacks, identity conflicts and provider failures", 
     async function signIn(provider, stateOverride) {
         const start = await fetch(url + "/" + provider, options);
         const auth = new URL(location(start));
-        assert.equal(auth.searchParams.get("redirect_uri"), origin + "/auth/" + provider + "/callback");
+        const callback = "/auth/" + provider + "/callback";
+        assert.equal(auth.searchParams.get("redirect_uri"), (provider === "google" ? render : origin) + callback);
         assert.match(auth.searchParams.get("scope"), /email/);
         const cookie = start.headers.get("set-cookie").split(";")[0];
         const query = new URLSearchParams({ code: "test", state: stateOverride ?? auth.searchParams.get("state") });
-        return fetch(url + "/auth/" + provider + "/callback?" + query, {
+        let path = callback + "?" + query;
+        if (provider === "google") {
+            // The Render callback does not receive the Netlify session cookie.
+            const relay = await fetch(url + path, options);
+            assert.equal(relay.status, 302);
+            assert.equal(relay.headers.get("cache-control"), "no-store");
+            assert.equal(location(relay), origin + "/auth/google/complete?" + query);
+            path = location(relay).slice(origin.length);
+        }
+        return fetch(url + path, {
             redirect: "manual", headers: { ...headers, cookie }
         });
     }
@@ -161,11 +173,16 @@ test("Facebook and Google callbacks, identity conflicts and provider failures", 
     failed(await signIn("facebook"), "account_exists");
     assert.equal((await User.byEmail("passwordonly@example.com")).facebookId, undefined);
     profile = { id: "g-1", emails: [{ value: "ada@example.com" }], _json: { email_verified: false } };
+    failed(await signIn("google", "incorrect"), "session_expired");
     failed(await signIn("google"), "email_unverified");
     profile._json.email_verified = true;
     failed(await signIn("google"), "account_exists");
     profile.emails = [{ value: "google@example.com" }];
-    assert.equal(location(await signIn("google")), origin + "/explore");
+    const google = await signIn("google");
+    assert.equal(location(google), origin + "/explore");
+    const googleCookie = google.headers.get("set-cookie").split(";")[0];
+    const session = await request("/api/users/profile", 200, "GET", undefined, googleCookie);
+    assert.equal(session.user.email, "google@example.com");
     failed(await signIn("facebook"), "account_exists");
     failExchange = true;
     failed(await signIn("facebook"), "facebook");

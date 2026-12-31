@@ -14,6 +14,9 @@ import User from "../models/user.model.js";
  */
 
 const callbackOrigin = process.env.NODE_ENV === "production" ? FRONTEND_URL : "";
+const googleOrigin = process.env.NODE_ENV === "production"
+    ? (process.env.RENDER_EXTERNAL_URL || "https://areyaai-backend.onrender.com").replace(/\/+$/, "")
+    : "";
 const isSet = (value) => Boolean(value && !/^(your_|replace_me)/.test(value));
 
 export const enabledProviders = new Set();
@@ -74,7 +77,7 @@ if (isSet(process.env.GOOGLE_CLIENT_ID) && isSet(process.env.GOOGLE_CLIENT_SECRE
             {
                 clientID: process.env.GOOGLE_CLIENT_ID,
                 clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-                callbackURL: callbackOrigin + "/auth/google/callback",
+                callbackURL: googleOrigin + "/auth/google/callback",
                 proxy: true, // behind nginx/HTTPS, build the callback URL from X-Forwarded-Proto/Host
                 state: true, // CSRF protection for the login round-trip
             },

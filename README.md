@@ -13,9 +13,9 @@ Express API for the AreyaAI prompt library. Use Node.js 24 and MongoDB.
 
 Use `npm ci` to build and `npm run prod` to start. Set `NODE_ENV=production` and `FRONTEND_URL=https://areyaai.netlify.app`. Check `/health` for database readiness.
 
-For each enabled provider, register its production callback through the Netlify proxy. Local development uses the same paths on http://localhost:5000.
+Google uses its original Render callback and finishes through the Netlify proxy to retain the session. Local development uses the same callback paths on http://localhost:5000.
 
-- https://areyaai.netlify.app/auth/google/callback
+- https://areyaai-backend.onrender.com/auth/google/callback
 - https://areyaai.netlify.app/auth/facebook/callback
 
 Set Cloudinary credentials with upload and Admin API resource read access. Allow the image resizing and video poster transformations used by feed cards.
