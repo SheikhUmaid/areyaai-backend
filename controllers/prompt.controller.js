@@ -1,3 +1,4 @@
+import { readTicket, verifiedAsset } from "../services/directUpload.js";
 import Prompt from "../models/prompt.model.js";
 import SavedPrompt from "../models/savedPrompts.model.js";
 import LikedPrompts from "../models/likedPrompts.model.js";
@@ -9,10 +10,17 @@ const limitFor = (req, fallback = 10) => Math.min(100, Math.max(1, parseInt(req.
 
 async function savePrompt(req, res, creating) {
     try {
-        const prompt = creating ? new Prompt({ userId: req.user._id }) : await Prompt.findById(req.params.promptId);
+        const ticket = creating && req.body?.ticket ? readTicket(req.body.ticket, req.user.id) : null;
+        if (creating && req.body?.ticket && (!ticket || req.file)) return invalid(res);
+        if (ticket) {
+            // A retry after a lost response must not create a second post.
+            const existing = await Prompt.findOne({ _id: ticket.id, userId: req.user._id });
+            if (existing) return res.json({ success: true, data: existing });
+        }
+        const prompt = creating ? new Prompt({ _id: ticket?.id, userId: req.user._id }) : await Prompt.findById(req.params.promptId);
         if (!prompt) return missing(res);
         if (!prompt.userId.equals(req.user._id)) return res.status(403).json({ message: "Only the author can edit this prompt" });
-        if (creating && !req.file) return res.status(400).json({ message: "Cover media is required" });
+        if (creating && !req.file && !ticket) return res.status(400).json({ message: "Cover media is required" });
         const body = req.body ?? {};
         for (const key of ["promptTitle", "promptContent", "aiTool", "category", "type", "shortDescription"]) {
             const value = key === "shortDescription" ? body.promptDescription ?? body.shortDescription : body[key];
@@ -20,10 +28,19 @@ async function savePrompt(req, res, creating) {
             if (typeof value !== "string") return invalid(res);
             prompt[key] = value;
         }
-        if (req.file?.mimetype.startsWith("video/")) prompt.type = "video";
+        if (ticket) prompt.mediaKind = ticket.kind;
+        if (req.file) prompt.mediaKind = req.file.mimetype.startsWith("video/") ? "video" : "image";
+        if (prompt.mediaKind === "video") prompt.type = "video";
         prompt.type ??= "image";
         await prompt.validate();
-        if (req.file) {
+        if (ticket) {
+            const asset = await verifiedAsset(ticket);
+            prompt.coverImage = asset.secure_url;
+            prompt.mediaWidth = asset.width;
+            prompt.mediaHeight = asset.height;
+            prompt.isDone = true;
+        } else if (req.file) {
+            prompt.mediaWidth = prompt.mediaHeight = undefined;
             prompt.coverImage = await uploadCover(req.file);
             prompt.isDone = true;
             prompt.pendingUpload = undefined;
@@ -65,6 +82,10 @@ export const toggleSavePrompt = toggle(SavedPrompt, "isSaved");
 export const toggleLikePrompt = toggle(LikedPrompts, "isLiked");
 
 export async function getSavedPrompts(req, res) {
+    if (req.query.ids === "1") {
+        const data = await SavedPrompt.find({ userId: req.user._id }).select("promptId -_id").lean();
+        return res.json({ success: true, data });
+    }
     const saved = await SavedPrompt.find({ userId: req.user._id }).sort({ createdAt: -1 })
         .populate({ path: "promptId", match: { isDone: true } });
     res.json({ success: true, data: saved.filter(item => item.promptId) });
@@ -94,11 +115,15 @@ function scroll(type) {
             }
         }
         const order = popular ? { likes: -1, createdAt: -1, _id: -1 } : { createdAt: -1, _id: -1 };
-        const prompts = await Prompt.find(query).done().sort(order).limit(limit + 1);
+        const prompts = await Prompt.find(query).done().sort(order).limit(limit + 1)
+            .select("promptTitle coverImage mediaKind mediaWidth mediaHeight type aiTool likes createdAt updatedAt isDone category")
+            .lean();
         const hasMore = prompts.length > limit;
         if (hasMore) prompts.pop();
         const last = prompts.at(-1);
-        const nextCursor = last ? [last.createdAt.toISOString(), last.id, last.likes].join("|") : null;
+        const nextCursor = last ? [last.createdAt.toISOString(), last._id, last.likes ?? 0].join("|") : null;
+        res.set("Cache-Control", "public, max-age=0, must-revalidate");
+        res.set("Netlify-CDN-Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
         res.json({ success: true, prompts, pagination: { nextCursor, hasMore } });
     };
 }

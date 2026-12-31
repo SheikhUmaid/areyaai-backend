@@ -1,3 +1,5 @@
+import { rateLimit } from "express-rate-limit";
+import { signUpload } from "../services/directUpload.js";
 import { Router } from "express";
 import authMiddleware, { optionalAuth } from "../middlewares/auth.middleware.js";
 import localStorage from "../middlewares/multer.middlware.js";
@@ -49,6 +51,10 @@ router.use(authMiddleware);
 
 
 
+router.post("/upload-signature", rateLimit({
+    windowMs: 60000, limit: 10, keyGenerator: req => req.user.id,
+    message: { message: "Too many uploads. Please wait a minute." }
+}), signUpload);
 router.post("/upload", localStorage.single("image"), uploadPrompt);
 router.post("/toggle-save/:promptId", toggleSavePrompt);
 router.post("/toggle-like/:promptId", toggleLikePrompt);

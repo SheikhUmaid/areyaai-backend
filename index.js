@@ -6,7 +6,7 @@ for (const key of ["DATABASE_URL", "JWT_SECRET", "SESSION_SECRET"]) {
     if (!process.env[key]?.trim()) throw new Error("Missing required setting " + key);
 }
 const PORT = process.env.PORT || 5000;
-if (!emailConfigured) console.warn("Password recovery is unavailable. Check settings with npm run smtp:verify.");
+if (!emailConfigured) console.warn("Account email unavailable. Configure RESEND_API_KEY and MAIL_FROM or SMTP.");
 
 connectDB().then(() => {
     server.listen(PORT, () => {

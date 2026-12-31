@@ -2,6 +2,7 @@ import "dotenv/config";
 import passport from "passport";
 import { Strategy as GoogleStrategy } from "passport-google-oauth20";
 import { Strategy as FacebookStrategy } from "passport-facebook";
+import { FRONTEND_URL } from "../utils/frontendUrl.js";
 import User from "../models/user.model.js";
 
 /**
@@ -12,6 +13,7 @@ import User from "../models/user.model.js";
  * an "unavailable" message instead of crashing.
  */
 
+const callbackOrigin = process.env.NODE_ENV === "production" ? FRONTEND_URL : "";
 const isSet = (value) => Boolean(value && !/^(your_|replace_me)/.test(value));
 
 export const enabledProviders = new Set();
@@ -72,7 +74,7 @@ if (isSet(process.env.GOOGLE_CLIENT_ID) && isSet(process.env.GOOGLE_CLIENT_SECRE
             {
                 clientID: process.env.GOOGLE_CLIENT_ID,
                 clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-                callbackURL: "/auth/google/callback",
+                callbackURL: callbackOrigin + "/auth/google/callback",
                 proxy: true, // behind nginx/HTTPS, build the callback URL from X-Forwarded-Proto/Host
                 state: true, // CSRF protection for the login round-trip
             },
@@ -88,7 +90,7 @@ if (isSet(process.env.FACEBOOK_APP_ID) && isSet(process.env.FACEBOOK_APP_SECRET)
             {
                 clientID: process.env.FACEBOOK_APP_ID,
                 clientSecret: process.env.FACEBOOK_APP_SECRET,
-                callbackURL: "/auth/facebook/callback",
+                callbackURL: callbackOrigin + "/auth/facebook/callback",
                 profileFields: ["id", "displayName", "emails"],
                 graphAPIVersion: process.env.FACEBOOK_GRAPH_API_VERSION || "v23.0",
                 enableProof: true, // sign Graph API calls with the app secret

@@ -35,7 +35,7 @@ before(async t => {
     smtp.listen(0, "127.0.0.1");
     await once(smtp.server, "listening");
     Object.assign(process.env, {
-        SMTP_HOST: "127.0.0.1", SMTP_PORT: String(smtp.server.address().port),
+        RESEND_API_KEY: "", SMTP_HOST: "127.0.0.1", SMTP_PORT: String(smtp.server.address().port),
         SMTP_USER: "test", SMTP_PASS: "local-only", MAIL_FROM: "Areyaai <sender@example.org>",
         NODE_ENV: "production", JWT_SECRET: "test-only", SESSION_SECRET: "test-session",
         FRONTEND_URL: origin, FACEBOOK_APP_ID: "test-facebook", FACEBOOK_APP_SECRET: "test-secret", GOOGLE_CLIENT_ID: "test-id",
@@ -74,8 +74,15 @@ async function request(path, status, method = "GET", data, cookie = "") {
 
 async function account(name) {
     const input = { fullName: name, email: name + "@example.com", password: "Testing-123" };
-    const created = await request("/api/users/register", 201, "POST", input);
+    await request("/api/users/verification-code", 202, "POST", { email: input.email });
+    const delivery = inbox.pop();
+    assert.match(delivery.message, /Subject: Verify your Areyaai email/);
+    const code = delivery.message.replace(/=\r?\n/g, "").match(/code is (\d{6})/)[1];
+    const created = await request("/api/users/register", 201, "POST", { ...input, code });
+    const session = await request("/api/users/profile", 200, "GET", undefined, created.cookie);
+    assert.equal(session.user._id, created.user._id);
     assert.equal(created.user.password, undefined);
+    assert.ok(created.cookie.startsWith("token="));
     const login = await request("/api/users/login", 200, "POST", { ...input, email: input.email.toLowerCase() });
     assert.ok(login.cookie.startsWith("token="));
     assert.equal(login.user.accessToken, undefined);
@@ -123,7 +130,7 @@ test("Facebook and Google callbacks, identity conflicts and provider failures", 
     async function signIn(provider, stateOverride) {
         const start = await fetch(url + "/" + provider, options);
         const auth = new URL(location(start));
-        assert.equal(auth.searchParams.get("redirect_uri"), url.replace("http:", "https:") + "/auth/" + provider + "/callback");
+        assert.equal(auth.searchParams.get("redirect_uri"), origin + "/auth/" + provider + "/callback");
         assert.match(auth.searchParams.get("scope"), /email/);
         const cookie = start.headers.get("set-cookie").split(";")[0];
         const query = new URLSearchParams({ code: "test", state: stateOverride ?? auth.searchParams.get("state") });
@@ -166,7 +173,14 @@ test("Facebook and Google callbacks, identity conflicts and provider failures", 
 
 test("account validation and logout revoke access", async () => {
     await request("/api/users/register", 400, "POST", {});
+    const form = { email: "Member@example.com", fullName: "Member", password: "Testing-123" };
+    await request("/api/users/verification-code", 400, "POST", { email: "bad@bad..com" });
+    await request("/api/users/register", 400, "POST", form);
+    assert.equal(await User.byEmail(form.email), null);
     const { cookie } = await account("Member");
+    await request("/api/users/profile", 400, "PUT", { email: "new@example.com" }, cookie);
+    const { default: Verification } = await import("../models/verification.model.js");
+    assert.equal(await Verification.countDocuments({ email: form.email.toLowerCase() }), 0);
     const profile = await request("/current-user", 200, "GET", undefined, cookie);
     assert.equal(profile.user.accessToken, undefined);
     await request("/api/users/logout", 200, "POST", undefined, cookie);
@@ -195,8 +209,8 @@ test("SMTP delivers a single-use reset link and confirms the password change", a
     assert.equal(link.origin + link.pathname, origin + "/reset-password");
     assert.equal(link.searchParams.get("id"), user._id);
     assert.ok(link.searchParams.get("token"));
-    const path = "/api/users/resetPassword" + link.search;
-    const body = { newPassword: "Changed-123" };
+    const path = "/api/users/resetPassword";
+    const body = { ...Object.fromEntries(link.searchParams), newPassword: "Changed-123" };
     await request(path, 200, "POST", body);
     await request(path, 400, "POST", body);
     await request("/api/users/profile", 401, "GET", undefined, cookie);
@@ -248,6 +262,9 @@ test("publish, search, ownership, reactions, saved rankings and deletion", async
     await request(path, 403, "PUT", fields, other.cookie);
     await request(path, 200, "PUT", form, cookie);
     assert.equal(upload.mock.callCount(), 2);
+    const page = await request("/api/prompts/scroll?limit=12", 200);
+    assert.equal(page.prompts[0].promptContent, undefined);
+    assert.equal(page.prompts[0].coverImage, data.coverImage);
     const results = await request("/api/prompts/search?query=%5Bthis%5D", 200);
     assert.equal(results.data.length, 1);
     for (const action of ["like", "save"]) {
@@ -260,4 +277,52 @@ test("publish, search, ownership, reactions, saved rankings and deletion", async
     assert.equal((await request("/api/prompts/trending/saved", 200)).data[0]._id, data._id);
     await request(path, 200, "DELETE", undefined, cookie);
     assert.deepEqual((await request("/api/prompts/saved", 200, "GET", undefined, other.cookie)).data, []);
+});
+
+test("direct upload is owner-bound, verified, and safe to retry", async t => {
+    cloudinary.config({ cloud_name: "test", api_key: "123", api_secret: "server-only" });
+    const user = await account("Uploader");
+    const path = "/api/prompts/upload-signature";
+    const file = { kind: "video", bytes: 512, owner: user.user._id };
+    await request(path, 401, "POST", file);
+    await request(path, 400, "POST", { ...file, bytes: 51 * 1024 * 1024 }, user.cookie);
+    const signed = await request(path, 200, "POST", file, user.cookie);
+    assert.ok(signed.fields.signature);
+    assert.ok(!JSON.stringify(signed).includes("server-only"));
+    const asset = {
+        public_id: signed.fields.public_id, resource_type: "video", format: "mp4", bytes: file.bytes,
+        width: 400, height: 300, secure_url: "https://example.org/verified.mp4"
+    };
+    const lookup = t.mock.method(cloudinary.api, "resource", async () => asset);
+    const post = { ...fields, ticket: signed.ticket, coverImage: "https://example.org/fake.mp4" };
+    const upload = "/api/prompts/upload";
+    await request(upload, 400, "POST", { ...post, ticket: "wrong" }, user.cookie);
+    const { readTicket } = await import("../services/directUpload.js");
+    assert.equal(readTicket(post.ticket, "another-user"), null);
+    lookup.mock.mockImplementationOnce(async () => ({ ...asset, bytes: 60000000 }));
+    await request(upload, 415, "POST", post, user.cookie);
+    const published = await request(upload, 201, "POST", post, user.cookie);
+    assert.equal(published.data.coverImage, asset.secure_url);
+    assert.equal(published.data.mediaWidth, asset.width);
+    assert.equal(published.data.type, "video");
+    const retry = await request(upload, 200, "POST", post, user.cookie);
+    assert.equal(retry.data._id, published.data._id);
+    assert.equal(lookup.mock.callCount(), 2);
+});
+
+test("verification codes expire, throttle resend and reject wrong values", async () => {
+    const { default: Verification } = await import("../models/verification.model.js");
+    const email = "verify@example.org";
+    const path = "/api/users/verification-code";
+    await request(path, 202, "POST", { email });
+    const code = inbox.pop().message.replace(/=\r?\n/g, "").match(/code is (\d{6})/)[1];
+    await request(path, 429, "POST", { email });
+    const form = { email, fullName: "Verify", password: "Testing-123" };
+    await request("/api/users/register", 400, "POST", { ...form, code: "000000" });
+    const stored = await Verification.findOne({ email });
+    assert.equal(stored.attempts, 1);
+    assert.notEqual(stored.digest, code);
+    await Verification.updateOne({ email }, { expiresAt: new Date(0) });
+    await request("/api/users/register", 400, "POST", { ...form, code });
+    assert.equal(await User.byEmail(email), null);
 });

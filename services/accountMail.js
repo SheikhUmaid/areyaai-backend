@@ -48,3 +48,12 @@ export function sendResetConfirmation(email) {
         note: "If you didn't make this change, use Forgot password on the login page to secure your account.",
     });
 }
+
+export function sendVerificationCode(email, code) {
+    return sendEmail({
+        to: email, subject: "Verify your Areyaai email",
+        text: 'Your Areyaai verification code is ' + code + '. It expires in 10 minutes. Never share this code.',
+        html: '<h1>Verify your Areyaai email</h1><p>Enter this code in the app within 10 minutes.</p>' +
+            '<strong style="font-size:28px;letter-spacing:5px">' + code + '</strong><p>Never share this code. If you did not request it, ignore this email.</p>'
+    });
+}

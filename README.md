@@ -13,9 +13,22 @@ Express API for the AreyaAI prompt library. Use Node.js 24 and MongoDB.
 
 Use `npm ci` to build and `npm run prod` to start. Set `NODE_ENV=production` and `FRONTEND_URL=https://areyaai.netlify.app`. Check `/health` for database readiness.
 
-Configure Google with `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Register `https://areyaai-backend.onrender.com/auth/google/callback` as the redirect URI. Leave Facebook settings empty to disable Facebook login.
+For each enabled provider, register its production callback through the Netlify proxy. Local development uses the same paths on http://localhost:5000.
 
-Prompt publishing requires Cloudinary credentials.
+- https://areyaai.netlify.app/auth/google/callback
+- https://areyaai.netlify.app/auth/facebook/callback
+
+Set Cloudinary credentials with upload and Admin API resource read access. Allow the image resizing and video poster transformations used by feed cards.
+
+### Resend and account verification
+
+Verify a sending domain in Resend. Set `RESEND_API_KEY` and `MAIL_FROM` on Render only, using an address on that domain. The support Gmail inbox is separate. The backend calls the [Resend email API](https://resend.com/docs/api-reference/emails/send-email) over HTTPS. SMTP is used only when the API key is absent.
+
+POST /api/users/verification-code with email, then POST /api/users/register with fullName, email, password and code. The code expires in 10 minutes, allows five attempts and can be reissued after 60 seconds. Registration sets the session cookie. Changing email also requires a code for the new address. Existing accounts can still log in.
+
+Release both repositories together. Test with an inbox you control and check the delivery events in Resend. Provider acceptance cannot guarantee inbox placement. Missing configuration or a rejected email returns HTTP 503. Reset links expire after 15 minutes and work once. Changing the password via reset revokes the previous session and triggers a confirmation.
+
+[Render Free services](https://render.com/docs/free) can take about a minute to wake up after 15 idle minutes. Use an always-on instance if live reads and writes must respond promptly after idle periods.
 
 ## SMTP mail
 
@@ -28,10 +41,8 @@ Set the following in the backend service environment or the ignored local `.env`
 
 Restart the API after changing settings. Run `npm run smtp:verify` in the same environment to check connection, TLS and authentication without sending a message. To check sender approval and delivery, request a reset for your own test account.
 
-Without SMTP settings the reset request returns 503 for everyone. With SMTP configured, valid requests get the same response before account lookup and delivery. The API limits requests to one email per address per minute. Reset links expire after 15 minutes and work once. A successful reset sends a separate confirmation. Check backend logs for delivery error codes. Reset links are never printed to the server console.
-
 ## API behavior
 
 - Send credentials on browser requests. Authentication uses an HTTP-only cookie.
 - Treat `pagination.nextCursor` as an opaque string. Send it back with the same filters and sort order.
-- Media uploads accept multipart field `image` up to 50 MiB. Publishing waits for media storage. Retry a busy upload after HTTP 503.
+- Request POST /api/prompts/upload-signature with owner, kind and bytes. Upload the file to the returned URL with the signed fields, then send the ticket and prompt details to POST /api/prompts/upload. The backend checks the asset with Cloudinary before publishing. A retry with the same ticket returns the original post. The legacy multipart route remains available. The app limits uploads to 50 MiB.

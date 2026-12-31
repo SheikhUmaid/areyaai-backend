@@ -36,7 +36,11 @@ app.get("/health", (_, res) => {
     res.status(ready ? 200 : 503).json({ ready });
 });
 
-app.use(["/api/users/login", "/api/users/register", "/api/users/generateResetLink", "/api/users/resetPassword"],
+app.use("/api", (req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    next();
+});
+app.use(["/api/users/verification-code", "/api/users/login", "/api/users/register", "/api/users/generateResetLink", "/api/users/resetPassword"],
     rateLimit({ windowMs: 900000, limit: 30, skipSuccessfulRequests: false,
         message: { message: "Too many requests. Try again in 15 minutes." } }));
 app.use("/api/users", userRouter);

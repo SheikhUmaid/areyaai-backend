@@ -1,9 +1,10 @@
 import { Router } from "express";
-import { registerUser, loginUser, profile, updateProfile, deleteProfile, logoutProfile, generateResetPasswordLink, resetPassword } from "../controllers/user.controller.js";
+import { requestCode, registerUser, loginUser, profile, updateProfile, deleteProfile, logoutProfile, generateResetPasswordLink, resetPassword } from "../controllers/user.controller.js";
 import authMiddleware from "../middlewares/auth.middleware.js";
 
 const router = Router();
 
+router.post("/verification-code", requestCode);
 router.post("/register", registerUser);
 router.post("/login", loginUser);
 router.post("/generateResetLink",generateResetPasswordLink) //email body

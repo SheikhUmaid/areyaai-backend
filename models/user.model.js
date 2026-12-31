@@ -48,6 +48,8 @@ const userSchema = new mongoose.Schema({
 );
 
 
+userSchema.index({ email: 1 }, { name: "email_lookup", collation: { locale: "en", strength: 2 } });
+
 for (const field of ["googleId", "facebookId"]) {
     userSchema.index({ [field]: 1 }, { unique: true, partialFilterExpression: { [field]: { $type: "string" } } });
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-Object.assign(process.env, { SMTP_HOST: "", SMTP_USER: "", SMTP_PASS: "", NODE_ENV: "production" });
+Object.assign(process.env, { RESEND_API_KEY: "", SMTP_HOST: "", SMTP_USER: "", SMTP_PASS: "", NODE_ENV: "production" });
 const { smtpConfig, verifySmtp, emailConfigured } = await import("../services/email.service.js");
 
 test("SMTP config selects TLS and requires a usable sender and port", () => {

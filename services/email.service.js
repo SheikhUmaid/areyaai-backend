@@ -27,7 +27,9 @@ export function smtpConfig(env) {
 
 const config = smtpConfig(process.env);
 const transport = config && nodemailer.createTransport(config.options);
-export const emailConfigured = Boolean(transport);
+const key = process.env.RESEND_API_KEY?.trim();
+const from = process.env.MAIL_FROM?.trim();
+export const emailConfigured = key ? Boolean(from?.includes("@") && !/[\r\n]/.test(from)) : Boolean(transport);
 
 export async function verifySmtp() {
     if (!transport) throw new Error("SMTP is not configured");
@@ -35,6 +37,19 @@ export async function verifySmtp() {
 }
 
 export async function sendEmail({ to, subject, text, html }) {
-    if (!transport) throw new Error("SMTP is not configured");
+    if (!emailConfigured) throw new Error("Mail is not configured");
+    if (key) {
+        const response = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+            body: JSON.stringify({ from, to: [to], subject, text, html }),
+            signal: AbortSignal.timeout(10000)
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.id) {
+            throw Object.assign(new Error("Resend rejected email"), { code: "RESEND_" + response.status });
+        }
+        return;
+    }
     await transport.sendMail({ from: config.from, to: { address: to }, subject, text, html });
 }

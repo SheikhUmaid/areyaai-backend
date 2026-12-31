@@ -20,6 +20,9 @@ const promptSchema = new mongoose.Schema({
         // No asterisk in UI, so required is false by default
     },
 
+    mediaWidth: Number,
+    mediaHeight: Number,
+    mediaKind: { type: String, enum: ["image", "video"] },
     // --- Cover Image ---
     coverImage: {
         type: String, 
@@ -83,7 +86,10 @@ const promptSchema = new mongoose.Schema({
     // Automatically adds createdAt and updatedAt timestamps
     timestamps: true 
 });
-promptSchema.index({ createdAt: -1, likes: -1, copies: -1 });
+promptSchema.index({ isDone: 1, createdAt: -1, _id: -1 });
+promptSchema.index({ isDone: 1, type: 1, createdAt: -1, _id: -1 });
+promptSchema.index({ isDone: 1, likes: -1, createdAt: -1, _id: -1 });
+promptSchema.index({ userId: 1, createdAt: -1 });
 promptSchema.query.done = function () {
     return this.where({ isDone: true });
 };
